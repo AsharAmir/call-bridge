@@ -61,5 +61,11 @@ internal class SipTransport(
     fun close() {
         closed = true
         socket.close()
+        // On Linux the port is freed only once the blocked receive has returned, so wait for it (bounded).
+        if (Thread.currentThread() !== thread) thread.join(CLOSE_JOIN_MS)
+    }
+
+    private companion object {
+        const val CLOSE_JOIN_MS = 500L
     }
 }
