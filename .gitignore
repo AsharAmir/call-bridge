@@ -1,0 +1,14 @@
+node_modules/
+web/dist/
+.wrangler/
+.DS_Store
+
+# Secrets: never commit
+.dev.vars
+.prod.vars
+*.vars
+.env*
+
+# Local tool state and personal notes
+.omc/
+.claude/
