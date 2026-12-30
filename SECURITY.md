@@ -5,7 +5,7 @@ Leave real phone numbers, message texts, SIP accounts, setup codes and pairing l
 
 ## What protects what
 
-- **Texts and call history** are encrypted with AES-256-GCM on one phone and decrypted on the other. The key travels
+- **Texts, call history and contacts** are encrypted with AES-256-GCM on one phone and decrypted on the other. The key travels
   only in the pairing link. The relay stores ciphertext and never has the key.
 - **The relay** accepts new pairings only with its setup code. If no code is set, it accepts none.
 - **Calls** use TLS and SRTP, but the SIP server takes part in setting up that encryption, so its operator could

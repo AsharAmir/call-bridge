@@ -30,10 +30,10 @@ self.addEventListener("fetch", (e) => {
 interface Note { title: string; body: string; tag: string; go?: string }
 
 function describe(m: Incoming): Note | null {
-  if (m.type === "call") return null;
+  if (m.type === "call" || m.type === "contacts") return null;
   if (m.type === "status")
     return m.state === "failed" || m.state === "unknown"
-      ? { title: "Text not sent", body: "Open Call Bridge to see which one.", tag: "send-failed" } : null;
+      ? { title: "Text not sent", body: "Open the app to see which one.", tag: "send-failed" } : null;
   const who = m.name ?? m.from ?? "Private number", thread = threadKey(m.from ?? "Private number");
   // Tagged by time so a second text from the same person does not replace the first.
   return { title: who, body: m.type === "sms" ? m.body : "Missed call", tag: `${m.type}-${thread}-${m.ts}`, go: m.type === "sms" ? `#/t/${encodeURIComponent(thread)}` : "#/" };

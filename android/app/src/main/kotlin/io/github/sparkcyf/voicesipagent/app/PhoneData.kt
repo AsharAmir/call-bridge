@@ -7,6 +7,8 @@ import android.provider.CallLog
 import android.provider.ContactsContract
 import app.callbridge.core.CallRecord
 import app.callbridge.core.CallSource
+import app.callbridge.core.ContactEntry
+import app.callbridge.core.ContactPhone
 
 /** The contact's name, when contacts may be read and the number is in them. */
 internal fun contactName(context: Context, number: String): String? {
@@ -16,6 +18,29 @@ internal fun contactName(context: Context, number: String): String? {
         context.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null }
     }.getOrNull()
+}
+
+/** Every contact that has a number, by name; null when contacts may not be read. */
+internal fun allContacts(context: Context): List<ContactEntry>? {
+    if (!context.granted(Manifest.permission.READ_CONTACTS)) return null
+    val phone = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+    val columns = arrayOf(ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+        ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER,
+        ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.LABEL)
+    // Fully ordered, so an unchanged address book always reads the same.
+    val order = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} COLLATE NOCASE, " +
+        "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID}, ${ContactsContract.CommonDataKinds.Phone._ID}"
+    return context.contentResolver.query(phone, columns, null, null, order)?.use { c ->
+        val byContact = LinkedHashMap<Long, Pair<String, MutableList<ContactPhone>>>()
+        while (c.moveToNext()) {
+            val name = c.getString(1) ?: continue
+            val number = c.getString(2) ?: continue
+            val label = ContactsContract.CommonDataKinds.Phone
+                .getTypeLabel(context.resources, c.getInt(3), c.getString(4)).toString().lowercase()
+            byContact.getOrPut(c.getLong(0)) { name to mutableListOf() }.second += ContactPhone(label, number)
+        }
+        byContact.values.map { (name, phones) -> ContactEntry(name, phones) }
+    }
 }
 
 /** The system call log, for [app.callbridge.core.CallLogReporter]. Needs READ_CALL_LOG. */

@@ -1,5 +1,5 @@
 import { threadKey } from "./numbers";
-import type { Incoming, Pairing, SendState } from "./protocol";
+import type { Contact, Incoming, Pairing, SendState } from "./protocol";
 
 export type OutState = "waiting" | "relayed" | SendState;
 export interface Item {
@@ -19,6 +19,9 @@ export interface Item {
 }
 
 export const isCall = (i: Item) => i.kind !== "in" && i.kind !== "out";
+
+interface ContactList { ts: number; list: Contact[] }
+interface ContactParts { ts: number; parts: (Contact[] | null)[] }
 
 const RANK: Record<OutState, number> = { waiting: 0, relayed: 1, sending: 2, unknown: 3, sent: 4, failed: 5, delivered: 6 };
 
@@ -55,6 +58,7 @@ const read = <T>(store: string, get: (s: IDBObjectStore) => IDBRequest) =>
 
 export const getPairing = () => read<Pairing | undefined>("kv", (s) => s.get("pairing"));
 export const getUnreadable = async () => (await read<number | undefined>("kv", (s) => s.get("unreadable"))) ?? 0;
+export const getContacts = async (): Promise<ContactList> => (await read<ContactList | undefined>("kv", (s) => s.get("contacts"))) ?? { ts: 0, list: [] };
 export const allItems = () => read<Item[]>("items", (s) => s.getAll());
 export const waitingItems = async () => (await allItems()).filter((i) => i.state === "waiting").sort((a, b) => a.ts - b.ts);
 
@@ -63,6 +67,9 @@ export const setPairing = (p: Pairing) =>
   tx<void>(["kv", "items"], "readwrite", (t) => {
     t.objectStore("kv").put(p, "pairing");
     t.objectStore("kv").delete("unreadable");
+    // The next Samsung sends its own list, and its clock may be behind this one's.
+    t.objectStore("kv").delete("contacts");
+    t.objectStore("kv").delete("contactParts");
     const items = t.objectStore("items");
     const r = items.getAll();
     r.onsuccess = () => {
@@ -83,6 +90,7 @@ export function saveIncoming(id: string, m: Incoming | null): Promise<boolean> {
       r.onsuccess = () => kv.put((r.result ?? 0) + 1, "unreadable");
       return;
     }
+    if (m.type === "contacts") return saveContacts(t.objectStore("kv"), m, done);
     if (m.type === "status") {
       const r = items.get(m.ref);
       r.onsuccess = () => {
@@ -104,6 +112,22 @@ export function saveIncoming(id: string, m: Incoming | null): Promise<boolean> {
       done(true);
     };
   });
+}
+
+/** Collects the parts of a contact list; `done(true)` once the new list is complete and in use. */
+function saveContacts(kv: IDBObjectStore, m: Extract<Incoming, { type: "contacts" }>, done: (v: boolean) => void): void {
+  const current = kv.get("contacts"), partial = kv.get("contactParts");
+  // Requests finish in order, so both results are there.
+  partial.onsuccess = () => {
+    const have = partial.result as ContactParts | undefined;
+    if (m.ts <= Math.max((current.result as ContactList | undefined)?.ts ?? 0, (have?.ts ?? 0) - 1)) return;
+    const parts = have?.ts === m.ts && have.parts.length === m.parts ? have.parts : Array<Contact[] | null>(m.parts).fill(null);
+    parts[m.part] = m.list;
+    if (parts.includes(null)) return void kv.put({ ts: m.ts, parts } satisfies ContactParts, "contactParts");
+    kv.put({ ts: m.ts, list: parts.flatMap((p) => p!) } satisfies ContactList, "contacts");
+    kv.delete("contactParts");
+    done(true);
+  };
 }
 
 export const addOutgoing = (id: string, to: string, body: string, ts: number) =>

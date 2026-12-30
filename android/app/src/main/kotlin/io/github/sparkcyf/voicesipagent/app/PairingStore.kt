@@ -54,6 +54,13 @@ internal class PairingStore(context: Context) {
             prefs.edit().putLong(MARKER, value).commit()
         }
 
+    /** Fingerprint of the contact list last queued for the iPhone; blank before the first. */
+    var contactsMarker: String
+        get() = prefs.getString(CONTACTS, null).orEmpty()
+        set(value) {
+            prefs.edit().putString(CONTACTS, value).commit()
+        }
+
     private fun android.content.SharedPreferences.Editor.putRetired(list: List<Pairing>) {
         if (list.isEmpty()) remove(RETIRED)
         else putString(RETIRED, keystore.seal(JSONArray(list.map(::encode)).toString()))
@@ -83,6 +90,7 @@ internal class PairingStore(context: Context) {
         private const val RETIRED = "retired_sealed"
         private const val SALT = "id_salt"
         private const val MARKER = "call_log_marker"
+        private const val CONTACTS = "contacts_marker"
 
         /** Cheap check that needs no Keystore, for startup and the receivers. */
         fun isPaired(context: Context): Boolean =

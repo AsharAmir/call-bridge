@@ -17,7 +17,9 @@ export type Incoming =
   | { type: "sms"; from: string; name: string | null; body: string; ts: number; sim: number | null }
   | { type: "missed"; from: string | null; name: string | null; ts: number }
   | { type: "call"; dir: "in" | "out"; number: string | null; name: string | null; ts: number; duration: number }
+  | { type: "contacts"; ts: number; part: number; parts: number; list: Contact[] }
   | { type: "status"; ref: string; state: SendState; error: string | null; ts: number };
+export interface Contact { name: string; phones: { label: string; number: string }[] }
 export interface SendCommand { type: "send"; to: string; body: string; sim: number | null; ts: number }
 
 const utf8 = new TextEncoder();
@@ -71,9 +73,18 @@ function parseIncoming(v: Record<string, unknown> | null): Incoming | null {
   if (v.type === "missed") return { type: "missed", from: orNull(v.from, isText), name, ts };
   if (v.type === "call" && (v.dir === "in" || v.dir === "out"))
     return { type: "call", dir: v.dir, number: orNull(v.number, isText), name, ts, duration: Math.max(0, orNull(v.duration, isNumber) ?? 0) };
+  if (v.type === "contacts" && isNumber(v.part) && isNumber(v.parts) && Array.isArray(v.list)
+    && Number.isInteger(v.part) && Number.isInteger(v.parts) && v.part >= 0 && v.part < v.parts && v.parts <= 200)
+    return { type: "contacts", ts, part: v.part, parts: v.parts, list: v.list.map(parseContact).filter((c) => c !== null) };
   if (v.type === "status" && isText(v.ref) && isText(v.state) && STATES.includes(v.state))
     return { type: "status", ref: v.ref, state: v.state as SendState, error: orNull(v.error, isText), ts };
   return null;
+}
+
+function parseContact(v: { n?: unknown; p?: unknown } | null): Contact | null {
+  if (!v || !isText(v.n) || !Array.isArray(v.p)) return null;
+  const phones = v.p.filter((p): p is [string, string] => Array.isArray(p) && isText(p[0]) && isText(p[1]));
+  return phones.length ? { name: v.n, phones: phones.map(([label, number]) => ({ label, number })) } : null;
 }
 
 /** Accepts the code itself or the whole link from the QR code. Throws a message fit for the screen. */

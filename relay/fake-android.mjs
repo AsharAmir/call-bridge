@@ -33,6 +33,11 @@ const beat = () => api("POST", `/${room}/heartbeat`, { calls: "ok", battery: 84,
 await beat();
 setInterval(() => beat().catch((e) => console.error(e.message)), 60000);
 const now = Date.now();
+const people = [["Ali", ["mobile", "0300 1234567"]], ["Ali Khan", ["mobile", "+92 321 5550101"], ["work", "042 35550102"]], ["Ammi", ["mobile", "0333-5550103"]],
+  ["Bilal Ahmed", ["mobile", "0345 5550104"]], ["Dr. Sana Malik", ["work", "+924235761234"]], ["Élodie Martin", ["mobile", "+33 6 12 34 56 78"]], ["زینب", ["mobile", "03015550105"]],
+  ...Array.from({ length: 120 }, (_, i) => [`${"ABCDFGHIJKLMNOPRSTUWYZ"[i % 22]}${["asim", "ina", "oor", "eha"][i % 4]} ${["Raza", "Iqbal", "Shah"][i % 3]} ${i}`, ["mobile", `03${10 + (i % 40)}${String(5551000 + i)}`]])];
+// Out of order and in two parts, as a retry could deliver them.
+for (const part of [1, 0]) await send({ type: "contacts", ts: now, part, parts: 2, list: people.slice(part * 60, part ? undefined : 60).map(([n, ...p]) => ({ n, p })) }, false);
 await send({ type: "sms", from: "+923001234567", name: "Ali", body: "Are you coming tonight?", ts: now - 26 * 3600e3, sim: 1 });
 await send({ type: "sms", from: "8558", name: null, body: "Your verification code is 482193. Do not share it.", ts: now - 3600e3, sim: 1 });
 await send({ type: "sms", from: "JAZZ", name: null, body: "آپ کا بیلنس 50 روپے ہے 🙂", ts: now - 1800e3, sim: 1 });

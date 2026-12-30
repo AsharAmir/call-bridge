@@ -24,6 +24,13 @@ export function when(ts: number, now = Date.now()): string {
 }
 export const fullTime = (ts: number) =>
   new Date(ts).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+/** For the headings between messages: "Today" and "9:41 AM". */
+export function dayAndTime(ts: number, now = Date.now()): [string, string] {
+  const time = new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (ts >= new Date(now).setHours(0, 0, 0, 0)) return ["Today", time];
+  const day = when(ts, now);
+  return [ts < now - 6 * DAY ? new Date(ts).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) : day, time];
+}
 export function ago(ts: number, now = Date.now()): string {
   const m = Math.max(0, Math.round((now - ts) / 60000));
   if (m < 1) return "just now";
@@ -40,6 +47,13 @@ const ICONS = {
   erase: "M9 5h11a2 2 0 012 2v10a2 2 0 01-2 2H9l-7-7zm3.4 3.6L11 10l2 2-2 2 1.4 1.4 2-2 2 2 1.4-1.4-2-2 2-2-1.4-1.4-2 2z",
   outgoing: "M8 6v2h6.6L5 17.6 6.4 19 16 9.4V16h2V6z",
   person: "M12 12a5 5 0 100-10 5 5 0 000 10zm0 2c-5 0-9 2.5-9 6v2h18v-2c0-3.5-4-6-9-6z",
+  contacts: "M12 2a10 10 0 100 20 10 10 0 000-20zm0 4a3.6 3.6 0 110 7.2A3.6 3.6 0 0112 6zm0 14a8 8 0 01-5.6-2.3c.7-1.7 2.9-2.8 5.6-2.8s4.900 1.100 5.600 2.800A8 8 0 0112 20z",
+  search: "M10.500 3a7.500 7.500 0 104.550 13.460l4.750 4.750 1.410-1.410-4.750-4.750A7.500 7.500 0 0010.500 3zm0 2a5.500 5.500 0 110 11 5.500 5.500 0 010-11z",
+  back: "M15.700 4.700L14.300 3.300 5.600 12l8.700 8.700 1.400-1.400L8.400 12z",
+  next: "M8.300 4.700l1.400-1.400 8.700 8.700-8.700 8.700-1.400-1.400 7.300-7.300z",
+  compose: "M5 4h8v2H6v12h12v-7h2v8a1 1 0 01-1 1H5a1 1 0 01-1-1V5a1 1 0 011-1zm14.300-1.700l2.400 2.400-9.600 9.600-3.100.700.700-3.100z",
+  close: "M5.700 4.300L4.300 5.700l6.300 6.300-6.300 6.300 1.400 1.400 6.300-6.300 6.300 6.300 1.400-1.400-6.300-6.300 6.300-6.300-1.400-1.400-6.300 6.300z",
+  send: "M12 3.500l7.200 7.200-1.700 1.700-4.300-4.300V20.500h-2.400V8.100l-4.300 4.300-1.700-1.700z",
   info: "M12 2a10 10 0 100 20 10 10 0 000-20zm0 1.8a8.2 8.2 0 110 16.4 8.2 8.2 0 010-16.4zM11 10.5h2V17h-2zM11 7h2v2h-2z",
 };
 /** Decorative; the element around it needs its own label. */

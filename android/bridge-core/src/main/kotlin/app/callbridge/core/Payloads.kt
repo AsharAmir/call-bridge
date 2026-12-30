@@ -21,8 +21,8 @@ enum class CommandState {
 
 /** The plaintext JSON payloads of the protocol. */
 object Payloads {
-    /** Keeps the sealed, base64-encoded request under the relay's 16 KiB body limit. */
-    const val MAX_PLAINTEXT_BYTES = 11_500
+    /** The relay takes at most 15,000 base64url characters of ciphertext: this many bytes and the 16-byte tag. */
+    const val MAX_PLAINTEXT_BYTES = 15_000 / 4 * 3 - 16
     private const val TRUNCATED = "… [truncated]"
 
     fun sms(from: String, name: String?, body: String, ts: Long, sim: Int?): String {

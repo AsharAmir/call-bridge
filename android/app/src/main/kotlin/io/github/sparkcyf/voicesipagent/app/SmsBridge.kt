@@ -14,10 +14,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.CallLog
+import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
 import app.callbridge.core.Backoff
 import app.callbridge.core.CallLogReporter
 import app.callbridge.core.CallMarker
+import app.callbridge.core.ContactsMarker
+import app.callbridge.core.ContactsReporter
 import app.callbridge.core.Pairing
 import app.callbridge.core.RelayClient
 import app.callbridge.core.RelayError
@@ -81,6 +84,14 @@ internal class SmsBridge private constructor(private val app: Context) {
             }
     }, store, pairingStore::idSalt) { contactName(app, it) }
 
+    private val contactsReporter = ContactsReporter({ allContacts(app) }, object : ContactsMarker {
+        override var sent: String
+            get() = pairingStore.contactsMarker
+            set(value) {
+                pairingStore.contactsMarker = value
+            }
+    }, store, pairingStore::idSalt)
+
     private val worker = ScheduledThreadPoolExecutor(1) { Thread(it, "sms-bridge").apply { isDaemon = true } }
         .apply { removeOnCancelPolicy = true }
     private val http = RelayClient.defaultHttp()
@@ -96,6 +107,9 @@ internal class SmsBridge private constructor(private val app: Context) {
     private var periodic: ScheduledFuture<*>? = null
     private var healthJob: Job? = null
     private var observer: ContentObserver? = null
+    private var contactsObserver: ContentObserver? = null
+    private var contactsTimer: ScheduledFuture<*>? = null
+    private var contactsDue = true
     private var network: ConnectivityManager.NetworkCallback? = null
     private var power: BroadcastReceiver? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -149,7 +163,9 @@ internal class SmsBridge private constructor(private val app: Context) {
         running = false
         socket?.cancel()
         socket = null
-        listOf(retry, reconnect, periodic).forEach { it?.cancel(false) }
+        listOf(retry, reconnect, periodic, contactsTimer).forEach { it?.cancel(false) }
+        contactsTimer = null
+        contactsDue = true
         retry = null
         reconnect = null
         periodic = null
@@ -157,6 +173,8 @@ internal class SmsBridge private constructor(private val app: Context) {
         healthJob = null
         observer?.let(app.contentResolver::unregisterContentObserver)
         observer = null
+        contactsObserver?.let(app.contentResolver::unregisterContentObserver)
+        contactsObserver = null
         network?.let { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
         network = null
         power?.let(app::unregisterReceiver)
@@ -178,6 +196,7 @@ internal class SmsBridge private constructor(private val app: Context) {
             return
         }
         watchCallLog()
+        watchContacts()
         val sync = RelaySync(pairing, RelayClient(pairing, http), store, engine) { AppLog.i("texts: $it") }
         var failure: Exception? = null
         fun attempt(step: () -> Unit) = try {
@@ -186,6 +205,10 @@ internal class SmsBridge private constructor(private val app: Context) {
             failure = e
         }
         attempt { callReporter.report() }
+        if (contactsDue && contactsObserver != null) attempt {
+            contactsReporter.report()
+            contactsDue = false
+        }
         attempt { engine.expireStuck() }
         attempt { sync.pull() }
         // Runs even when the fetch failed: commands already stored are due.
@@ -312,6 +335,20 @@ internal class SmsBridge private constructor(private val app: Context) {
         observer = watcher
     }
 
+    /** An account sync changes contacts many times in a row, so the list is read once things settle. */
+    private fun watchContacts() {
+        if (!running || contactsObserver != null || !app.granted(Manifest.permission.READ_CONTACTS)) return
+        val watcher = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = post {
+                if (!running) return@post
+                contactsTimer?.cancel(false)
+                contactsTimer = worker.schedule({ post { contactsDue = true; cycle() } }, CONTACTS_SETTLE_MS, TimeUnit.MILLISECONDS)
+            }
+        }
+        app.contentResolver.registerContentObserver(ContactsContract.Contacts.CONTENT_URI, true, watcher)
+        contactsObserver = watcher
+    }
+
     /** Creates a room on the relay and stores its secrets; the previous room, if any, is deleted. */
     fun pair(address: String, setupCode: String) = post {
         val origin = RelayOrigin.parse(address, allowLocalHttp)
@@ -339,6 +376,7 @@ internal class SmsBridge private constructor(private val app: Context) {
         // Old commands belong to the old room; unsent texts and missed calls go to the new iPhone.
         store.clearCommands()
         pairingStore.callLogMarker = -1
+        pairingStore.contactsMarker = ""
         AppLog.i("texts: paired with $origin")
         _state.update { it.copy(busy = false, paired = true, relay = origin, justPaired = true) }
         GatewayRuntime.get(app).setSmsBridge(true)
@@ -366,6 +404,7 @@ internal class SmsBridge private constructor(private val app: Context) {
 
     companion object {
         private const val HEARTBEAT_MS = 5 * 60_000L
+        private const val CONTACTS_SETTLE_MS = 15_000L
         @Volatile private var instance: SmsBridge? = null
 
         fun get(context: Context): SmsBridge = instance ?: synchronized(this) {

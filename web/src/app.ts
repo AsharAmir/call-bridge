@@ -1,9 +1,10 @@
+import { Book, type Contact, type Match, initial, type Phone, type Range } from "./contacts";
 import { callLink, dialable, segments, threadKey } from "./numbers";
 import { type Pairing, readPairingCode } from "./protocol";
-import { allItems, forgetEverything, getPairing, getUnreadable, isCall, type Item, markRead, type OutState, removeItems, setPairing } from "./store";
+import { allItems, forgetEverything, getContacts, getPairing, getUnreadable, isCall, type Item, markRead, type OutState, removeItems, setPairing } from "./store";
 import { api, ApiError, flush, queueText, receive, type Status } from "./sync";
 import { quiet, tone, toneReady } from "./tones";
-import { ago, fullTime, h, icon, lasted, when } from "./ui";
+import { ago, dayAndTime, fullTime, h, icon, lasted, when } from "./ui";
 
 const root = document.getElementById("app")!;
 let pairing: Pairing | undefined;
@@ -14,6 +15,10 @@ let link: "connecting" | "ok" | "offline" | "unpaired" = "connecting";
 let dialed = "";
 let holding = false;
 let missedOnly = false;
+let textQuery = "";
+let contactQuery = "";
+let book = new Book();
+let bookFrom = 0;
 const drafts = new Map<string, string>();
 /** Full numbers for conversations that have no messages yet; a thread key alone drops the country code. */
 const started = new Map<string, string>();
@@ -51,6 +56,8 @@ function sync(): Promise<void> {
 async function reload(): Promise<void> {
   items = (await allItems()).sort((a, b) => a.ts - b.ts);
   unreadable = await getUnreadable();
+  const saved = await getContacts();
+  if (saved.ts !== bookFrom) { book = new Book(saved.list); bookFrom = saved.ts; }
   render();
   const unread = items.filter((i) => !i.read).length;
   const badge = navigator as Navigator & { setAppBadge?(n: number): Promise<void> };
@@ -99,21 +106,35 @@ function wake(): void {
 // ---------- screens ----------
 
 const go = (hash: string) => { location.hash = hash; };
-/** The newest contact name seen for this number, whether it came with a text or a call. */
-const nameFor = (key: string) => items.findLast((i) => i.thread === key && i.name)?.name ?? null;
+/** From the contact list, or else the newest name that came with a text or a call. */
+const nameFor = (key: string) => book.find(key)?.contact.name ?? items.findLast((i) => i.thread === key && i.name)?.name ?? null;
+const addressFor = (key: string) => items.findLast((i) => i.thread === key)?.address ?? book.find(key)?.phone.number ?? started.get(key) ?? key;
 const display = (i: Item) => nameFor(i.thread) ?? i.address;
+
+/** A screen with a text box stays in place between updates, so typing and the keyboard are never interrupted. */
+let live: { route: string; fill: () => void } | null = null;
+/** Where the back button on a contact leads. */
+let cameFrom = "#/";
 
 function render(): void {
   if (!pairing) return void showPairing();
   const route = location.hash || "#/";
-  if (route.startsWith("#/t/")) return threadScreen(decodeURIComponent(route.slice(4)));
+  if (!route.startsWith("#/c/")) cameFrom = route;
+  if (route.startsWith("#/t/")) { live = null; return threadScreen(decodeURIComponent(route.slice(4))); }
   // Replacing a key while a finger is on it would lose the tap.
   if (holding && root.dataset.view === route) return;
+  if (live?.route === route && root.dataset.view === route) {
+    live.fill();
+    root.querySelector(".tabs")?.replaceWith(tabs(route));
+    return;
+  }
+  live = null;
   const scroll = root.dataset.view === route ? (root.querySelector("main")?.scrollTop ?? 0) : 0;
   root.dataset.view = route;
-  const page = route.startsWith("#/c/") ? callerPage(decodeURIComponent(route.slice(4))) : route === "#/keypad" ? keypad()
-    : route === "#/status" ? statusPage() : route === "#/new" ? newText() : route === "#/texts" ? threads() : recents();
-  root.replaceChildren(page, tabs(route));
+  const page = route.startsWith("#/c/") ? contactPage(decodeURIComponent(route.slice(4))) : route === "#/keypad" ? keypad()
+    : route === "#/status" ? statusPage() : route === "#/new" ? newText() : route === "#/texts" ? threads()
+    : route === "#/contacts" ? contactList() : recents();
+  root.replaceChildren(page, ...(route === "#/new" ? [] : [tabs(route)]));
   root.querySelector("main")!.scrollTop = scroll;
 }
 
@@ -128,17 +149,25 @@ function banner(): HTMLElement | null {
 
 function tabs(route: string): HTMLElement {
   const unread = items.filter((i) => !i.read), missed = unread.filter(isCall).length;
-  const here = route.startsWith("#/c/") ? "#/" : route === "#/new" ? "#/texts" : route;
+  const from = route.startsWith("#/c/") ? cameFrom : route, here = from.startsWith("#/t/") ? "#/texts" : from;
   const tab = (href: string, label: string, glyph: Parameters<typeof icon>[0], badge = 0) =>
     h("a", { href, "aria-current": here === href ? "page" : null }, icon(glyph), label, badge > 0 && h("span", { class: "count" }, String(badge)));
-  return h("nav", { class: "tabs" }, tab("#/", "Recents", "clock", missed), tab("#/keypad", "Keypad", "keypad"),
-    tab("#/texts", "Texts", "message", unread.length - missed), tab("#/status", "Status", "status"));
+  return h("nav", { class: "tabs" }, tab("#/", "Recents", "clock", missed), tab("#/contacts", "Contacts", "contacts"),
+    tab("#/keypad", "Keypad", "keypad"), tab("#/texts", "Messages", "message", unread.length - missed), tab("#/status", "Status", "status"));
 }
 
 const avatar = (name: string | null) => {
   const initials = name?.split(/\s+/).filter((w) => /^\p{L}/u.test(w)).map((w) => [...w][0]!.toUpperCase()) ?? [];
   return h("span", { class: "avatar", "aria-hidden": "true" }, initials.length ? [...new Set([initials[0]!, initials.at(-1)!])].join("") : icon("person"));
 };
+const mark = (text: string, range?: Range) => (range ? [text.slice(0, range[0]), h("b", {}, text.slice(...range)), text.slice(range[1])] : [text]);
+const search = (value: string, change: (v: string) => void) => {
+  const input = h("input", { type: "search", placeholder: "Search", "aria-label": "Search", autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "search", value });
+  input.addEventListener("input", () => change(input.value));
+  return h("div", { class: "search" }, icon("search"), input);
+};
+const back = (href: string, label: string, badge = 0) =>
+  h("a", { class: "round", href, "aria-label": label }, icon("back"), badge > 0 && h("span", { class: "sub" }, String(badge)));
 const KIND = { missed: "Missed", callin: "Incoming", callout: "Outgoing" } as Record<Item["kind"], string>;
 
 function recents(): HTMLElement {
@@ -162,51 +191,97 @@ function recents(): HTMLElement {
         h("a", { class: "main", href: call ?? info, "aria-label": `${call ? "Call" : "Details for"} ${display(last)}. ${KIND[last.kind]}, ${when(last.ts)}` },
           avatar(nameFor(last.thread)),
           h("span", { class: "who", dir: "auto" }, display(last), count > 1 && ` (${count})`),
-          h("span", { class: "kind" }, last.kind === "callout" && icon("outgoing"), KIND[last.kind]!),
+          h("span", { class: "kind" }, last.kind === "callout" && icon("outgoing"), book.find(last.thread)?.phone.label || KIND[last.kind]!),
           h("time", {}, when(last.ts))),
         h("a", { class: "info", href: info, "aria-label": `Details for ${display(last)}` }, icon("info")));
     })));
 }
 
-function callerPage(key: string): HTMLElement {
-  const calls = items.filter((i) => i.thread === key && isCall(i)).reverse();
-  const address = items.findLast((i) => i.thread === key)?.address ?? key, name = nameFor(key);
-  const call = pairing ? callLink(pairing.gateway, address) : null;
-  return h("main", {}, h("header", {}, h("a", { href: "#/", class: "back" }, "‹ Recents")),
-    h("div", { class: "card" }, avatar(name), h("h1", { dir: "auto" }, name ?? address), name && h("p", { class: "sub" }, address),
-      dialable(address) && h("div", { class: "pair-buttons" },
-        h("a", { href: `#/t/${encodeURIComponent(key)}`, onclick: () => started.set(key, address) }, icon("message"), "Text"),
-        call && h("a", { href: call }, icon("phone"), "Call"))),
-    h("ul", { class: "log" }, ...calls.map((i) => h("li", {}, h("span", {}, fullTime(i.ts)),
-      h("span", { class: "sub" }, `${KIND[i.kind]}${i.duration ? `, ${lasted(i.duration)}` : i.kind === "callout" ? ", no answer" : ""}`)))),
-    calls.length > 0 && h("button", { class: "quiet danger", onclick: async () => {
-      if (!confirm("Delete these calls from Recents? They stay on the Samsung.")) return;
-      await removeItems((i) => i.thread === key && isCall(i));
+function contactPage(key: string): HTMLElement {
+  const known = book.find(key), address = addressFor(key), name = nameFor(key);
+  const phones: Phone[] = known?.contact.phones ?? [{ label: "phone", number: address }];
+  const keys = new Set([key, ...phones.map((p) => threadKey(p.number))]);
+  const mine = items.filter((i) => keys.has(i.thread)), calls = mine.filter(isCall).reverse();
+  const callTo = (number: string) => (pairing ? callLink(pairing.gateway, number) : null);
+  const call = callTo(address);
+  const wipe = (label: string, question: string, match: (i: Item) => boolean) => mine.some(match) &&
+    h("button", { class: "quiet danger", onclick: async () => {
+      if (!confirm(question)) return;
+      await removeItems((i) => keys.has(i.thread) && match(i));
       await reload();
-      go("#/");
-    } }, "Delete from Recents"));
+    } }, label);
+  return h("main", {}, h("header", {}, back(cameFrom, "Back")),
+    h("div", { class: "card" }, avatar(name), h("h1", { dir: "auto" }, name ?? address),
+      dialable(address) && h("div", { class: "pair-buttons" },
+        h("a", { href: `#/t/${encodeURIComponent(key)}`, onclick: () => started.set(key, address) }, icon("message"), "message"),
+        call && h("a", { href: call }, icon("phone"), "call"))),
+    dialable(address) && h("ul", { class: "log phones" }, ...phones.map((p) => h("li", {}, h("span", {}, p.label || "phone"),
+      callTo(p.number) ? h("a", { href: callTo(p.number) }, p.number) : h("span", {}, p.number)))),
+    calls.length > 0 && h("ul", { class: "log" }, ...calls.map((i) => h("li", {}, h("span", {}, fullTime(i.ts)),
+      h("span", { class: "sub" }, `${KIND[i.kind]}${i.duration ? `, ${lasted(i.duration)}` : i.kind === "callout" ? ", no answer" : ""}`)))),
+    wipe("Delete from Recents", "Delete these calls from Recents? They stay on the Samsung.", isCall),
+    wipe("Delete Conversation", "Delete this conversation from the iPhone? It stays on the Samsung.", (i) => !isCall(i)));
+}
+
+function contactList(): HTMLElement {
+  const list = h("div", { class: "book" }), strip = h("div", { class: "strip", "aria-hidden": "true" });
+  let drawn: Contact[] | null = null;
+  const fill = () => {
+    const found = book.search(contactQuery);
+    // Hundreds of rows, so they are only rebuilt when they change.
+    if (drawn && drawn.length === found.length && drawn.every((c, i) => c === found[i])) return;
+    drawn = found;
+    const sections = new Map<string, Contact[]>();
+    for (const c of found) sections.set(initial(c.name), [...(sections.get(initial(c.name)) ?? []), c]);
+    const letters = [...sections.keys()].sort((a, b) => (a === "#" ? 1 : b === "#" ? -1 : a < b ? -1 : 1));
+    list.replaceChildren(...letters.map((l) => h("section", { "data-letter": l }, h("h2", {}, l),
+      h("ul", {}, ...sections.get(l)!.map((c) => h("li", {}, h("a", { href: `#/c/${encodeURIComponent(book.keyOf(c))}`, dir: "auto" }, c.name)))))));
+    if (!found.length) list.replaceChildren(h("p", { class: "empty" }, contactQuery ? "No results." : "The Samsung's contacts will show up here."));
+    strip.replaceChildren(...(contactQuery ? [] : letters).map((l) => h("span", {}, l)));
+  };
+  const jump = (e: PointerEvent) => {
+    const box = strip.getBoundingClientRect(), n = strip.childElementCount;
+    const at = Math.max(0, Math.min(n - 1, Math.floor(((e.clientY - box.top) / box.height) * n)));
+    list.children[at]?.scrollIntoView();
+  };
+  strip.addEventListener("pointerdown", (e) => { strip.setPointerCapture(e.pointerId); jump(e); });
+  strip.addEventListener("pointermove", (e) => { if (e.buttons) jump(e); });
+  live = { route: "#/contacts", fill };
+  fill();
+  return h("main", {}, h("header", {}, h("h1", {}, "Contacts")), search(contactQuery, (v) => { contactQuery = v; fill(); }), list, strip);
 }
 
 function threads(): HTMLElement {
-  const byThread = new Map<string, Item[]>();
-  for (const i of items) if (!isCall(i)) byThread.set(i.thread, [...(byThread.get(i.thread) ?? []), i]);
-  const rows = [...byThread].map(([key, list]) => ({ key, list, last: list.at(-1)! })).sort((a, b) => b.last.ts - a.last.ts);
-  return h("main", {},
-    h("header", {}, h("h1", {}, "Texts"), h("a", { class: "button", href: "#/new" }, "New text")),
-    banner(),
-    rows.length === 0 && h("p", { class: "empty" }, "Texts to the Samsung will show up here."),
-    h("ul", { class: "threads" }, ...rows.map(({ key, list, last }) => {
-      const unread = list.filter((i) => !i.read).length;
-      const preview = last.kind === "out" ? `You: ${last.body}` : last.body;
+  const list = h("ul", { class: "threads" }), alerts = h("div"), none = h("p", { class: "empty" });
+  const fill = () => {
+    const byThread = new Map<string, Item[]>(), q = textQuery.trim().toLowerCase();
+    for (const i of items) if (!isCall(i)) byThread.set(i.thread, [...(byThread.get(i.thread) ?? []), i]);
+    const rows = [...byThread].flatMap(([key, all]) => {
+      const last = all.at(-1)!;
+      if (!q || display(last).toLowerCase().includes(q) || last.address.includes(q)) return [{ key, all, shown: last }];
+      const hit = all.findLast((i) => i.body.toLowerCase().includes(q));
+      return hit ? [{ key, all, shown: hit }] : [];
+    }).sort((a, b) => b.shown.ts - a.shown.ts);
+    alerts.replaceChildren(banner() ?? "");
+    none.textContent = rows.length ? "" : q ? "No results." : "Texts to the Samsung will show up here.";
+    none.hidden = rows.length > 0;
+    list.replaceChildren(...rows.map(({ key, all, shown }) => {
+      const unread = all.some((i) => !i.read);
       return h("li", {}, h("a", { href: `#/t/${encodeURIComponent(key)}`, class: unread ? "unread" : null },
-        h("span", { class: "who", dir: "auto" }, display(last)), h("time", {}, when(last.ts)),
-        h("span", { class: "preview", dir: "auto" }, preview), unread > 0 && h("span", { class: "count" }, String(unread))));
-    })));
+        avatar(nameFor(key)), h("span", { class: "who", dir: "auto" }, display(shown)),
+        h("span", { class: "at" }, h("time", {}, when(shown.ts)), icon("next")),
+        h("span", { class: "preview", dir: "auto" }, shown.body), unread && h("span", { class: "sr" }, "Unread")));
+    }));
+  };
+  live = { route: "#/texts", fill };
+  fill();
+  return h("main", {}, h("div", { class: "actions" }, h("a", { class: "round", href: "#/new", "aria-label": "New message" }, icon("compose"))),
+    h("header", {}, h("h1", {}, "Messages")), search(textQuery, (v) => { textQuery = v; fill(); }), alerts, none, list);
 }
 
 const STATE: Record<OutState, string> = {
   waiting: "Waiting for a connection", relayed: "Waiting for the Samsung", sending: "Sending", sent: "Sent",
-  delivered: "Delivered", failed: "Not sent", unknown: "May not have been sent",
+  delivered: "Delivered", failed: "Not Delivered", unknown: "May not have been sent",
 };
 const REASON: Record<string, string> = {
   expired: "The Samsung was offline for more than 24 hours.",
@@ -223,44 +298,51 @@ const REASON: Record<string, string> = {
   no_sim_in_slot: "The Samsung can't find the SIM.",
 };
 
+const HOUR = 3600000;
+const EMOJI = /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|[\u200d\ufe0f\s])+$/u;
+/** Web addresses become links; everything else stays plain text. */
+const linked = (body: string) => body.split(/(https?:\/\/[^\s<>"]*[^\s<>".,;:!?)\]'])/i)
+  .map((part, i) => (i % 2 ? h("a", { href: part, target: "_blank", rel: "noreferrer" }, part) : part));
+
 /** Kept in place between updates so typing, focus and the keyboard are never interrupted. */
 function threadScreen(key: string): void {
   const list = items.filter((i) => i.thread === key && !isCall(i));
+  const others = new Set(items.filter((i) => !i.read && !isCall(i) && i.thread !== key).map((i) => i.thread)).size;
   let messages = root.querySelector<HTMLElement>(".messages");
   if (root.dataset.view !== key || !messages) {
     root.dataset.view = key;
-    const name = nameFor(key);
-    const address = list.at(-1)?.address ?? started.get(key) ?? key;
-    const call = pairing ? callLink(pairing.gateway, address) : null;
+    const address = addressFor(key), call = pairing ? callLink(pairing.gateway, address) : null;
     messages = h("section", { class: "messages", "aria-live": "polite" });
-    root.replaceChildren(h("main", { class: "thread" },
-      h("header", {}, h("a", { href: "#/texts", class: "back", "aria-label": "Back to texts" }, "‹ Texts"),
-        h("h1", { dir: "auto" }, name ?? address),
-        call && h("a", { class: "round", href: call, "aria-label": "Call" }, icon("phone"))),
-      name && h("p", { class: "sub" }, address),
-      messages,
-      dialable(address) ? composer(address, key) : h("p", { class: "sub" }, "You can't reply to this sender."),
-      h("button", { class: "quiet", onclick: async () => {
-        if (!confirm("Delete this conversation from the iPhone? It stays on the Samsung.")) return;
-        await removeItems((i) => i.thread === key && !isCall(i));
-        await reload();
-        go("#/texts");
-      } }, "Delete conversation")));
+    root.replaceChildren(h("main", { class: "thread" }, h("header", {}), messages,
+      dialable(address) ? composer(address, key) : h("p", { class: "sub center" }, "You can't reply to this sender.")));
+    root.querySelector("header")!.dataset.call = call ?? "";
   }
+  const top = root.querySelector("header")!, call = top.dataset.call, name = nameFor(key);
+  top.replaceChildren(back("#/texts", others ? `Back to messages, ${others} unread` : "Back to messages", others),
+    h("a", { class: "person", href: `#/c/${encodeURIComponent(key)}` }, avatar(name), h("h1", { dir: "auto" }, name ?? addressFor(key), icon("next"))),
+    call ? h("a", { class: "round", href: call, "aria-label": "Call" }, icon("phone")) : h("span", { class: "round none" }));
   const atEnd = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
-  messages.replaceChildren(...list.map((i) => {
-    const state = i.state;
-    const stuck = state === "failed" || state === "unknown";
-    return h("article", { class: i.kind },
-      h("p", { dir: "auto" }, i.body),
-      h("footer", { class: stuck ? "bad" : null }, fullTime(i.ts), state && ` · ${STATE[state]}`,
-        stuck && i.error && REASON[i.error] && `. ${REASON[i.error]}`,
-        stuck && h("button", { class: "link", onclick: () => {
-          // "Unknown" means the Samsung restarted mid-send, so a second copy is possible.
-          if (state === "unknown" && !confirm("This text may already have been sent. Send it again?")) return;
-          void send(i.address, i.body);
-        } }, "Send again")));
-  }));
+  const lastOut = list.findLast((i) => i.kind === "out");
+  const apart = (a: Item | undefined, b: Item | undefined) => !a || !b || b.ts - a.ts > HOUR;
+  messages.replaceChildren(h("p", { class: "stamp" }, "Text Message • SMS"), ...list.flatMap((i, n) => {
+    const state = i.state, stuck = state === "failed" || state === "unknown";
+    const big = EMOJI.test(i.body) && [...i.body.replace(/[\s\ufe0f]/g, "")].length <= 3;
+    const tail = apart(i, list[n + 1]) || list[n + 1]!.kind !== i.kind;
+    const [day, time] = dayAndTime(i.ts);
+    const again = () => {
+      // "Unknown" means the Samsung restarted mid-send, so a second copy is possible.
+      const why = state === "unknown" ? "This text may already have been sent." : `Your message was not sent. ${(i.error && REASON[i.error]) || ""}`;
+      if (confirm(`${why.trim()}\n\nTry again?`)) void removeItems((x) => x.id === i.id).then(() => send(i.address, i.body));
+    };
+    return [
+      apart(list[n - 1], i) && h("p", { class: "stamp" }, h("b", {}, day), ` ${time}`),
+      h("article", { class: [i.kind, tail && "tail", big && "big"].filter(Boolean).join(" ") },
+        h("span", { class: "sr" }, `${i.kind === "out" ? "You" : display(i)}, ${fullTime(i.ts)}`),
+        h("p", { dir: "auto" }, ...linked(i.body)),
+        stuck && h("button", { class: "retry", "aria-label": "Not delivered. Try again", onclick: again }, "!"),
+        state && (stuck || state === "waiting" || i === lastOut) && h("footer", { class: stuck ? "bad" : null }, STATE[state])),
+    ];
+  }).filter((n) => n !== false));
   if (atEnd) messages.scrollTop = messages.scrollHeight;
   if (!document.hidden && list.some((i) => !i.read)) void markRead((i) => i.thread === key && !isCall(i)).then((changed) => { if (changed) void reload(); });
 }
@@ -273,13 +355,15 @@ async function send(to: string, body: string): Promise<void> {
 
 function composer(to: string, key: string): HTMLElement {
   const count = h("span", { class: "sub" });
-  const box = h("textarea", { rows: 1, placeholder: "Text message", "aria-label": "Text message", maxlength: 1500, dir: "auto", value: drafts.get(key) ?? "" });
-  const button = h("button", { type: "submit" }, "Send");
+  const box = h("textarea", { rows: 1, placeholder: "Text Message • SMS", "aria-label": "Text message", maxlength: 1500, dir: "auto", value: drafts.get(key) ?? "" });
+  const button = h("button", { type: "submit", "aria-label": "Send" }, icon("send"));
+  // Keeps the keyboard up after sending, as Messages does.
+  button.addEventListener("pointerdown", (e) => e.preventDefault());
   const update = () => {
     drafts.set(key, box.value);
     const n = segments(box.value);
     count.textContent = n > 1 ? `Sends as ${n} texts` : "";
-    button.disabled = !box.value.trim();
+    button.hidden = !box.value.trim();
     box.style.height = "auto";
     box.style.height = `${Math.min(box.scrollHeight, 140)}px`;
   };
@@ -292,24 +376,54 @@ function composer(to: string, key: string): HTMLElement {
     box.value = "";
     update();
     void send(to, body);
-  } }, box, button, count);
+  } }, h("div", { class: "field" }, box, button), count);
 }
 
 function newText(): HTMLElement {
-  const input = h("input", { type: "tel", id: "to", placeholder: "03001234567", autocomplete: "off" });
-  const error = h("p", { class: "error", role: "alert" });
-  return h("main", {}, h("header", {}, h("a", { href: "#/texts", class: "back" }, "‹ Texts"), h("h1", {}, "New text")),
-    h("form", { class: "stack", onsubmit: (e: Event) => {
+  const input = h("input", { type: "text", id: "to", autocomplete: "off", autocapitalize: "words", autocorrect: "off", spellcheck: "false", enterkeyhint: "go" });
+  const found = h("ul", { class: "matches" });
+  const start = (number: string) => {
+    started.set(threadKey(number), number);
+    go(`#/t/${encodeURIComponent(threadKey(number))}`);
+  };
+  const choices = () => {
+    const typed = dialable(input.value);
+    const people = input.value.trim() ? book.search(input.value).slice(0, 40).flatMap((c) => c.phones.filter((p) => dialable(p.number)).map((phone) => ({ contact: c, phone }))) : [];
+    return { typed: typed && !people.some((p) => threadKey(p.phone.number) === threadKey(typed)) ? typed : null, people };
+  };
+  const fill = () => {
+    const { typed, people } = choices();
+    found.replaceChildren(...(typed ? [person(null, { label: "New number", number: typed }, () => start(typed))] : []),
+      ...people.map(({ contact, phone }) => person(contact, phone, () => start(phone.number))));
+  };
+  input.addEventListener("input", fill);
+  live = { route: "#/new", fill };
+  setTimeout(() => input.focus());
+  return h("main", { class: "compose" }, h("header", {}, h("a", { class: "round", href: "#/texts", "aria-label": "Cancel" }, icon("close")), h("h1", {}, "New Message"), h("span", { class: "round none" })),
+    h("form", { class: "to", onsubmit: (e: Event) => {
       e.preventDefault();
-      const n = dialable(input.value);
-      if (!n) return void (error.textContent = "Enter a phone number.");
-      started.set(threadKey(n), n);
-      go(`#/t/${encodeURIComponent(threadKey(n))}`);
-    } }, h("label", { for: "to" }, "Phone number"), input, error, h("button", { type: "submit" }, "Next")));
+      const { typed, people } = choices(), first = typed ?? people[0]?.phone.number;
+      if (first) start(first);
+    } }, h("label", { for: "to" }, "To:"), input), found);
+}
+
+/** One row of a list of people to pick from. */
+const person = (contact: Contact | null, phone: Phone, pick: () => void, m: Partial<Match> = {}) =>
+  h("li", {}, h("button", { type: "button", onclick: pick }, avatar(contact?.name ?? null),
+    h("span", { class: "who", dir: "auto" }, ...(contact ? mark(contact.name, m.name) : [phone.number])),
+    h("span", { class: "kind" }, phone.label && `${phone.label} `, ...(contact ? mark(phone.number, m.number) : []))));
+
+function chooseMatch(matches: Match[], pick: (m: Match) => void): void {
+  const sheet = h("dialog", { class: "sheet", "aria-label": "Matching contacts" });
+  sheet.append(h("header", {}, h("button", { type: "button", class: "round", "aria-label": "Close", onclick: () => sheet.close() }, icon("close")), h("h1", {}, "Contacts"), h("span", { class: "round none" })),
+    h("ul", { class: "matches" }, ...matches.slice(0, 100).map((m) => person(m.contact, m.phone, () => { sheet.close(); pick(m); }, m))));
+  sheet.addEventListener("close", () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
 }
 
 function keypad(): HTMLElement {
-  const shown = h("output", { class: "dialed" }), who = h("p", { class: "sub center" }), note = h("p", { class: "sub center" });
+  const shown = h("output", { class: "dialed" }), who = h("div", { class: "suggest" }), note = h("p", { class: "sub center" });
   const erase = h("button", { type: "button", class: "erase", "aria-label": "Delete last digit" }, icon("erase"));
   const call = h("a", { class: "call", role: "button", tabindex: "0", "aria-label": "Call", onclick: () => {
     // Like the Phone app: the call button on an empty keypad brings back the last number dialed.
@@ -318,12 +432,24 @@ function keypad(): HTMLElement {
   const update = () => {
     shown.textContent = dialed;
     shown.classList.toggle("long", dialed.length > 13);
-    who.textContent = dialed.length > 3 ? nameFor(threadKey(dialed)) : "";
+    suggest();
     const href = pairing ? callLink(pairing.gateway, dialed) : null;
     if (href) call.setAttribute("href", href); else call.removeAttribute("href");
     erase.hidden = !dialed;
     note.textContent = !pairing?.gateway ? "Add the Samsung's Linphone account on the Samsung, then pair again."
       : /[*#]/.test(dialed) ? "Codes with * or # have to be dialed on the Samsung." : "";
+  };
+  const called = new Map<string, number>();
+  for (const i of items) if (i.kind === "callout") called.set(i.thread, (called.get(i.thread) ?? 0) + 1);
+  const choose = (m: Match) => { dialed = dialable(m.phone.number)!; update(); };
+  const suggest = () => {
+    const matches = book.suggest(dialed, (k) => called.get(k) ?? 0), [best] = matches;
+    if (!best) return void who.replaceChildren((dialed.length > 3 && nameFor(threadKey(dialed))) || "");
+    who.replaceChildren(
+      h("button", { type: "button", class: "pick", onclick: () => choose(best) },
+        h("span", { class: "who", dir: "auto" }, ...mark(best.contact.name, best.name)),
+        h("span", { class: "sub" }, best.phone.label && `${best.phone.label} `, ...mark(best.phone.number, best.number))),
+      matches.length > 1 ? h("button", { type: "button", class: "more", onclick: () => chooseMatch(matches, choose) }, `${matches.length - 1} more`) : "");
   };
   /** A tap does `tap`; holding for half a second does `hold` instead. Clicks alone still work, for VoiceOver. */
   const press = (el: HTMLElement, tap: () => void, hold: () => void, down = () => {}) => {
@@ -380,7 +506,7 @@ function statusPage(): HTMLElement {
 }
 
 async function enableNotifications(): Promise<void> {
-  if ((await Notification.requestPermission()) !== "granted") throw new Error("Allow notifications for Call Bridge in iPhone Settings.");
+  if ((await Notification.requestPermission()) !== "granted") throw new Error("Allow notifications for Phone in iPhone Settings.");
   const reg = await navigator.serviceWorker.ready;
   const { publicKey } = await (await fetch("/v1/vapid")).json() as { publicKey: string };
   // A subscription made for an older relay key would be refused by Apple.
@@ -433,9 +559,9 @@ function showPairing(): void {
 
 function installHelp(): HTMLElement {
   const copied = h("p", { class: "sub", role: "status" });
-  return h("main", { class: "stack pair" }, h("h1", {}, "Add Call Bridge to your Home Screen"),
+  return h("main", { class: "stack pair" }, h("h1", {}, "Add this to your Home Screen"),
     h("p", {}, "iPhones only allow notifications for web apps opened from the Home Screen."),
-    h("ol", {}, h("li", {}, "Tap the Share button in Safari."), h("li", {}, "Choose Add to Home Screen."), h("li", {}, "Open Call Bridge from the Home Screen and pair there.")),
+    h("ol", {}, h("li", {}, "Tap the Share button in Safari."), h("li", {}, "Choose Add to Home Screen."), h("li", {}, "Open Phone from the Home Screen and pair there.")),
     linkCode && h("button", { onclick: () => navigator.clipboard.writeText(linkCode).then(() => { copied.textContent = "Copied. Paste it in the Home Screen app."; }, () => { copied.textContent = "Couldn't copy. Scan the QR code from the Home Screen app instead."; }) }, "Copy pairing code"),
     copied);
 }
@@ -496,6 +622,20 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("message", (e) => { if (typeof e.data?.go === "string") go(e.data.go); });
 }
 void navigator.storage?.persist?.();
+/** iOS lays the keyboard over the page, so the page is shortened to what is still visible. */
+const view = window.visualViewport;
+const fit = () => {
+  if (!view) return;
+  const typing = window.innerHeight - view.height > 120;
+  const messages = root.querySelector<HTMLElement>(".messages");
+  const atEnd = messages && messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
+  document.body.classList.toggle("typing", typing);
+  root.style.height = typing ? `${view.height}px` : "";
+  if (typing) window.scrollTo(0, 0);
+  if (messages && atEnd) messages.scrollTop = messages.scrollHeight;
+};
+view?.addEventListener("resize", fit);
+view?.addEventListener("scroll", fit);
 void getPairing().then(async (p) => {
   pairing = p;
   await reload();

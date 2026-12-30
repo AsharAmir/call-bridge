@@ -38,9 +38,14 @@ Android to iPhone:
 | `sms` | `from`, `name` (string or null), `body`, `ts`, `sim` (slot index or null) |
 | `missed` | `from` (string or null), `name`, `ts` |
 | `call` | `dir` (`in` or `out`), `number` (string or null), `name`, `ts` (when it started), `duration` (whole seconds connected; 0 if an outgoing call was not answered) |
+| `contacts` | `ts` (when the list was read), `part` (from 0), `parts`, `list` of `{"n":<name>,"p":[[<label>,<number>],…]}` |
 | `status` | `ref` (id of the `send` message), `state`, `error` (string or null), `ts` |
 
 A `call` is sent once, after an answered incoming call or any outgoing call ends, with `notify` false. Unanswered incoming calls are `missed`, never both.
+
+`contacts` carries the whole contact list, split over `parts` messages with the same `ts`, with `notify` false. Android sends
+it after pairing and whenever the list changes. The iPhone replaces its list once it has every part, and ignores any `ts` older
+than the list it has. An empty list is one part with an empty `list`.
 
 `status.state`: `sending`, `sent`, `delivered`, `failed`, `unknown`.
 
@@ -75,7 +80,8 @@ Errors are `{"error":"<code>"}`.
 | `DELETE /v1/rooms/:room/push` | iPhone | 204 |
 | `GET /v1/rooms/:room/ws` | both | WebSocket |
 
-Request bodies are limited to 16 KiB. Unacknowledged messages are deleted after 30 days.
+Request bodies are limited to 16 KiB and `ct` to 15,000 characters, so a message holds at most 11,234 bytes of JSON.
+Unacknowledged messages are deleted after 30 days.
 Acknowledge only after the message is safely on disk.
 
 ### WebSocket

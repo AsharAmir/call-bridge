@@ -15,16 +15,16 @@ No root, no extra hardware, no paid Apple developer account.
 
 ## Status
 
-Early and experimental. Texts, call history and pairing have been tested end to end with an Android emulator and a
-desktop browser. On real phones (Galaxy A71 and an iPhone), Linphone sign-in and handing a dialed number from the
-iPhone to the Android work. **Call audio, texts and notifications have not been confirmed on real phones yet.**
+Early and experimental. On real phones (Galaxy A71 and iPhone 16), calls both ways with sound, texts both ways and pairing
+work. **Notifications on a locked iPhone, and recovery after the Android restarts, have not been confirmed yet.**
 
 ## What it does
 
 - Rings the iPhone through Linphone when the SIM is called, and answers the SIM only once you pick up.
-- Places calls on the SIM from a web app styled after the iPhone's Phone app, with recents, keypad and contact names.
+- Places calls on the SIM from a web app styled after the iPhone's Phone app, with recents, contacts and a keypad that suggests
+  contacts as you type. The Android's contacts are used; the iPhone's cannot be read by a web app.
 - Sends and receives texts, with sent, delivered and failed status.
-- Encrypts texts and call history end to end. The relay stores only ciphertext. See [SECURITY.md](SECURITY.md).
+- Encrypts texts, call history and contacts end to end. The relay stores only ciphertext. See [SECURITY.md](SECURITY.md).
 - Runs the relay on your own free Cloudflare account.
 
 ## What you need
@@ -65,8 +65,8 @@ Build it by following [Building from source](android/README.md#building-from-sou
 
 1. Sign in to Linphone with the iPhone's SIP account. Allow the microphone and notifications.
 2. On the Android, open **Texts**, allow the permissions, enter the relay address and setup code, and tap **Pair iPhone**.
-3. On the iPhone, open the relay address in Safari, tap Share, then **Add to Home Screen**.
-4. Open Call Bridge from the Home Screen and scan the QR code on the Android.
+3. On the iPhone, open the relay address in Safari, tap Share, then **Add to Home Screen**. It is added as **Phone**.
+4. Open **Phone** from the Home Screen and scan the QR code on the Android.
 5. On **Status**, tap **Turn on notifications**.
 
 Only one iPhone can be paired at a time; pairing again replaces the old one. After the Android restarts, unlock it once
